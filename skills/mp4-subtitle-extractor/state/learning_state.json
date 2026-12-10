@@ -1,0 +1,11 @@
+{
+  "usage_count": 5,
+  "success_count": 5,
+  "failure_count": 0,
+  "last_reviewed_at": "2026-11-19T20:24:26+08:00",
+  "observed_failures": [],
+  "user_corrections": [],
+  "candidate_improvements": [],
+  "applied_patches": [],
+  "rejected_learning_items": []
+}
