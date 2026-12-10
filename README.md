@@ -18,7 +18,7 @@
 | 2 | 创作灵感 | 技能是怎么来的 |
 | 3 | 完整链路 | 一图看懂全流程 |
 | 4 | 三步跑起来 | **想直接上手的看这里** |
-| 5 | 实战示例 | 两个真实用法 |
+| 5 | 实战示例 | 三个真实用法（含生成效果图） |
 | 6 | 仓库结构 | 文件都放在哪 |
 
 ---
@@ -179,7 +179,77 @@ C:\Users\{你的用户名}\.claude\skills\
 
 ---
 
-### 示例二：MP4 视频 → 完整字幕文件
+### 示例二：一段技术结论 → 思维导图（真实案例，含效果图）
+
+**技能：`md-to-mindmap`**
+**解决的问题：** 从 Agent 里拿到一段带编号、带术语的长结论，直接贴进文档没人看得完；转成脑图就能一眼讲清楚。
+
+这个例子是我实际在查 Google **ADK（Agent Development Kit）** 时留下的结论——`transfer_to_agent` 到底是不是框架内置工具。原文 20 多行，我直接丢给技能：
+
+```
+/md-to-mindmap 将该 md 文案转为 xmind 思维导图形式
+
+（下面接粘贴的 ADK 结论文案，完整内容见 examples/transfer_to_agent.md）
+```
+
+<details>
+<summary>点击展开：这次喂给技能的完整文案</summary>
+
+```markdown
+# transfer_to_agent 是 ADK 的内置工具
+## 结论依据
+- ADK 源码解读 + 官方文档材料
+## 1. 框架自动注入
+- ADK（如 Go 版 2.x）内部由 AgentTransferRequestProcessor 自动为每个 Agent 注入
+- 开发者无需手动定义该工具的函数声明或执行逻辑
+## 2. 内置实现机制
+- 对应框架内部的 TransferToAgentTool 结构体
+- 运行时仅将目标 Agent 名称写入 Actions.TransferToAgent 字段
+- 后续由框架请求处理器完成控制权移交与上下文共享
+## 3. 参数动态生成
+- 工具内置，但可选目标 Agent 列表（enum 参数）由框架自动生成
+- 生成依据：当前 Agent 的 sub_agents、父代理、兄弟代理关系
+- 目的：确保 LLM 只能转移到合法的关联 Agent
+## 4. 区别于自定义工具
+- 不同于用户代码定义的普通 Function Tool
+- 属于 ADK 多智能体协作体系中的原生控制流原语
+- 用于实现「控制权移交」模式（相对于「Agent-as-Tool」的函数调用模式）
+## 补充说明
+- 上述结论主要基于 ADK 2.x（Go/Python）版本
+- 极早期版本或其他语言的非官方移植版，内部类名可能略有差异
+- transfer_to_agent 作为内置多智能体转接工具的设计在 ADK 体系中是一致的
+```
+
+</details>
+
+**生成效果：**
+
+![transfer_to_agent 思维导图效果图](examples/transfer_to_agent.png)
+
+根节点是那句结论「transfer_to_agent 是 ADK 的内置工具」，往下分成结论依据、框架自动注入、内置实现机制、参数动态生成、区别于自定义工具、补充说明六个分支，每条论据挂在对应分支下。**原本要读两分钟的段落，现在几秒看完骨架。**
+
+**这次的实际产物已经放在仓库里，可以直接下载打开：**
+
+| 文件 | 说明 |
+|------|------|
+| [`examples/transfer_to_agent.md`](examples/transfer_to_agent.md) | 整理后喂给技能的输入 |
+| [`examples/transfer_to_agent.xmind`](examples/transfer_to_agent.xmind) | Xmind 原生，双击打开 |
+| [`examples/transfer_to_agent.mm`](examples/transfer_to_agent.mm) | FreeMind 格式 |
+| [`examples/transfer_to_agent.opml`](examples/transfer_to_agent.opml) | 通用大纲格式 |
+| [`examples/transfer_to_agent.png`](examples/transfer_to_agent.png) | 上面这张效果图 |
+
+**和示例一的区别：** 示例一本身就是规整的 `#/##/###` 标题层级，直接贴即可；示例二原始形态是「1. 2. 3. 4. 编号段落 + 加粗小标题」，
+我只做了一步很轻的整理——**把每条小标题提成 `##`，把它的解释句拆成 `-` 子节点**，30 秒的事。
+这样层级关系是明确的，生成的脑图才不会把所有内容堆在根节点上。
+
+> 我在本地重跑了一遍做校验：脚本输出 `root: transfer_to_agent 是 ADK 的内置工具 | nodes: 22`，
+> 22 个节点、一次成型。整理完输入之后，**转换这一步完全由脚本执行，模型不参与画图，也不额外消耗 token**。
+
+**这类场景最值得用：** 技术调研结论、源码分析笔记、排查记录、会议纪要——凡是「结论有层次、依据要挂证据」的文本，转成脑图后都比原文档好沟通。
+
+---
+
+### 示例三：MP4 视频 → 完整字幕文件
 
 **技能：`mp4-subtitle-extractor`**
 **解决的问题：** 视频里的内容我想变成文字，但视频本身没有可复制的字幕。
@@ -190,7 +260,7 @@ C:\Users\{你的用户名}\.claude\skills\
 /mp4-subtitle-extractor 从 agent-error-hf.mp4 文件中，完整提取字幕
 ```
 
-（把 `agent-error-hf.mp4` 换成你第 1 步导出的那个视频路径即可。）
+（把 `agent-error-hf.mp4` 换成你在「第 4 节 第 1 步」用 res-downloader 导出的那个视频路径即可。）
 
 **Agent 会做的事：**
 1. 确认文件路径存在；
@@ -204,7 +274,7 @@ C:\Users\{你的用户名}\.claude\skills\
 - 喂给 Agent 做内容总结、要点提炼；
 - 作为视频素材的检索文本。
 
-> 注意：这个技能区分两种情况——**内嵌软字幕**（直接抽取，100% 原样）和**画面烧录的硬字幕**（需要 OCR）。示例二处理的是前者。
+> 注意：这个技能区分两种情况——**内嵌软字幕**（直接抽取，100% 原样）和**画面烧录的硬字幕**（需要 OCR）。示例三处理的是前者。
 
 ---
 
@@ -213,6 +283,12 @@ C:\Users\{你的用户名}\.claude\skills\
 ```
 build-in-public/
 ├── README.md                          ← 你在看的这个文件
+├── examples/                          ← 示例的真实输入与产物（可直接下载打开）
+│   ├── transfer_to_agent.md           ← 示例二的输入（整理后的 md）
+│   ├── transfer_to_agent.png          ← 示例二的思维导图效果图
+│   ├── transfer_to_agent.xmind        ← 同一次生成的 Xmind 产物
+│   ├── transfer_to_agent.mm           ← 同一次生成的 FreeMind 产物
+│   └── transfer_to_agent.opml         ← 同一次生成的通用大纲产物
 └── skills/
     ├── md-to-mindmap/                 ← Markdown / 大纲 / 调用树 → 思维导图
     │   ├── SKILL.md                   ← 技能主文件（触发条件 + 工作流程）
