@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "语雀复制助手",
+  "version": "0.1.0",
+  "description": "在语雀知识库中选中文字后弹出「复制」按钮，点击即可复制，绕过「禁止复制」提示。",
+  "permissions": [
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "*://*.yuque.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.yuque.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
