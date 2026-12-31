@@ -43,34 +43,54 @@
 
 ---
 
-## 2. 创作灵感：这两个技能不是「想」出来的，是「用」出来的
+## 2. 创作灵感：这些作品不是「想」出来的，是「用」出来的
 
-现在仓库里有两个 Agent Skill，它们都来自我的真实工作流，而不是为了凑项目：
+现在仓库里有三个作品（两个 Agent Skill + 一个桌面工具），它们都来自我的真实工作流，而不是为了凑项目：
 
 - **我每天都在刷视频号**，看到有用的内容想留档、想改写成自己的东西。用 `res-downloader` 把视频导出成 `mp4` 之后，问题来了：**视频里的话怎么变成文字？** 手敲一遍太蠢，于是有了 `mp4-subtitle-extractor`。
 - **我每天都在写 Markdown 文档**，写完想给人讲清楚结构，但一页页翻文字没人看得懂。**文档怎么变成一张能直接打开的思维导图？** 于是有了 `md-to-mindmap`。
+- **导师当面讲需求和技术点，脑子根本记不全**，散会之后只记得个大概，细节全丢了。**能不能有个东西，导师说话的时候一键录下来，回头自动转成文字和纪要？** 于是有了悬浮录音球 + `voice-capture` 转写技能。
 
 一句话总结我的选题标准：
 
 > **不做「看起来很酷」的技能，只做「我今天就要用第二次」的技能。**
 
+
 ---
 
-## 3. 完整链路：从刷到视频，到拿到字幕 / 脑图
+## 3. 完整链路：三条线，各管各的
 
 ```
+线 A：视频 → 字幕
 ① 刷到视频号视频
         ↓
-② res-downloader 导出 mp4        （拿到本地视频文件）
+② res-downloader 导出 mp4
         ↓
-③ 技能拷到 .claude/skills 目录    （一次性配置，装好长期生效）
+③ CLI: /mp4-subtitle-extractor + 文件路径
         ↓
-④ 在 CLI 里输入 /技能名 + 一句话   （Agent 自动读技能、跑脚本、出结果）
+    字幕 .srt
+
+线 B：文档 → 脑图
+① 写完 Markdown 文档
         ↓
-   字幕 .srt   /   思维导图 .xmind
+② CLI: /md-to-mindmap + 文档内容
+        ↓
+    思维导图 .xmind / .mm / .opml
+
+线 C：当面聊 → 录音 → 转写 → 纪要
+① 导师当面讲需求 / 技术点
+        ↓
+② 悬浮球单击开始录制（Ctrl+Alt+M 打标记）
+        ↓
+③ 悬浮球单击停止 → 产出 .m4a + .marks.json
+        ↓
+④ CLI: /voice-capture + .m4a 路径
+        ↓
+    转写 .srt + .txt → Agent 生成 纪要.md
 ```
 
 第 ④ 步是关键：**技能不是拿来读的，是拿来调用的。** 在 CLI 里用 `/skill-name` 的形式直接触发，剩下的流程由 Agent 自己按 `SKILL.md` 执行。
+
 
 ---
 
@@ -83,12 +103,29 @@ python --version    # 两个技能都靠 Python 脚本执行，没装先去 pyth
 git --version       # 用来 clone 本仓库
 ```
 
-### 第 1 步：装 res-downloader（把视频号变成 mp4）
+### 第 1 步：装基础工具
+
+**Python**（两个技能 + 悬浮球都靠它）：
+
+```powershell
+python --version    # 没装去 python.org 装一个
+```
+
+**ffmpeg**（字幕提取和录音转写都需要）：
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+装完重开终端，确认 `ffmpeg -version` 有输出即可。
+
+**res-downloader**（把视频号变成 mp4）：
 
 - 下载地址：<https://github.com/putyy/res-downloader/releases>
 - 选自己系统的安装包，装好后按它的说明抓到视频，**导出为 `.mp4` 格式**，记下这个文件的本地路径（后面要用）。
 
 ### 第 2 步：把技能放进 Claude 技能目录
+
 
 本仓库的 `skills/` 目录就是可以直接拷贝的源。把技能文件夹整个拷到：
 
@@ -106,10 +143,10 @@ cd build-in-public
 # 技能目录不存在就先建一个（已存在不报错）
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.claude\skills" | Out-Null
 
-# 把两个技能拷进 skills 目录（在仓库根目录执行）
+# 把三个技能拷进 skills 目录（在仓库根目录执行）
 Copy-Item -Recurse -Force .\skills\* "$env:USERPROFILE\.claude\skills\"
 
-# 确认拷成功了：能看到下面两个名字就说明装好了
+# 确认拷成功了：能看到下面三个名字就说明装好了
 Get-ChildItem "$env:USERPROFILE\.claude\skills" | Select-Object Name
 ```
 
@@ -121,17 +158,44 @@ C:\Users\{你的用户名}\.claude\skills\
 │   ├── SKILL.md
 │   ├── references\
 │   └── scripts\
-└── mp4-subtitle-extractor\
+├── mp4-subtitle-extractor\
+│   ├── SKILL.md
+│   └── scripts\
+└── voice-capture\
     ├── SKILL.md
     └── scripts\
 ```
 
+
 > **我用的是 opencode**，在 Agent 对话里直接用 `/技能名` 触发。
 > 用 **Claude Code** 或 **OpenClaw** 是同一个思路：这些工具都遵循同一套 Agent Skills 规范（`SKILL.md` + 附属 `scripts/`、`references/`），只是各自的技能目录名不同。找不到技能时，按你所用工具的文档确认一下目录位置即可。
 
-### 第 3 步：在 CLI 里调用
+### 第 3 步（可选）：装悬浮录音球
+
+如果你想用「线 C：当面聊 → 录音 → 转写 → 纪要」这条线，需要装桌面悬浮球：
+
+```powershell
+# 进入悬浮球目录
+cd desktop-tools\voice-capture
+
+# 创建虚拟环境并安装依赖
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install PySide6 pynput
+
+# 装 faster-whisper（转写引擎，装在全局 Python 即可）
+pip install faster-whisper
+
+# 一键启动
+.\start.bat
+```
+
+启动后屏幕上会出现一个绿色小球，单击开始录制，再单击停止。详细操作见 `desktop-tools/voice-capture/README.md`。
+
+### 第 4 步：在 CLI 里调用
 
 在 Agent 对话框里输入 `/`，能看到已安装的技能名，选中它，然后用自然语言把需求说清楚就行。
+
 
 ---
 
@@ -278,30 +342,108 @@ C:\Users\{你的用户名}\.claude\skills\
 
 ---
 
+### 示例四：导师当面讲需求 → 录音 → 转写纪要
+
+**工具：悬浮录音球 + 技能 `voice-capture`**
+**解决的问题：** 导师当面讲了一堆需求和技术点，散会后只记得大概，细节全丢了。
+
+**第一步：用悬浮球录下来**
+
+启动悬浮球后（`start.bat`），导师开始讲的时候：
+
+1. **单击小球** → 球变红，开始录制，显示计时
+2. 导师说到关键点时，按 **Ctrl+Alt+M** → 弹出标记框，输入备注（如"权限方案"），回车保存
+3. 导师讲完后，**单击小球** → 停止录制，弹卡片确认
+4. 卡片上点"复制转写命令"
+
+录音文件自动保存到 `文档\VoiceCapture\2026-01-15_143000\` 目录下。
+
+**第二步：转写**
+
+在 CLI 里：
+
+```
+/voice-capture 转写 D:\My Documents\...\VoiceCapture\2026-01-15_143000\2026-01-15_143000.m4a
+```
+
+**Agent 会做的事：**
+
+1. 运行 `transcribe.py`，用 faster-whisper（CPU int8）转写录音；
+2. 读取 `.marks.json` 标记点，在 SRT 和 TXT 中对应位置插入锚点；
+3. 产出 `.srt`（带时间戳字幕）和 `.txt`（纯文本，标记点作为分隔线）；
+4. 读取 `.txt`，按四段模板生成 `纪要.md`。
+
+**你会得到：**
+
+| 产物 | 用途 |
+|------|------|
+| `xxx.srt` | 带时间戳的完整字幕，标记点作为锚点行 |
+| `xxx.txt` | 纯文本，标记点作为分隔线，方便快速浏览 |
+| `xxx_纪要.md` | 四段结构：需求条目 / 技术要点 / 待确认问题 / 原话摘录 |
+
+**纪要.md 长这样：**
+
+```markdown
+# 2026-01-15 导师讨论纪要
+
+## 一、需求条目
+- 用户权限按角色分三级：管理员、编辑、只读
+- 需要支持批量导入用户
+
+## 二、技术要点
+- 权限校验放在网关层，不走业务服务
+- 用 Redis 缓存角色权限，TTL 30 分钟
+
+## 三、待确认问题
+- 批量导入的文件格式还没定（Excel 还是 CSV？）
+
+## 四、原话摘录
+> 【标记#1 @ 02:15】权限方案
+> "权限这块我建议放网关层做，不要每个服务都校验一遍，太浪费了。"
+```
+
+> 转写引擎是 faster-whisper（CTranslate2 后端），CPU int8 量化，无独显也能跑。`small` 模型约 0.5~1 倍实时速度，10 分钟录音约需 5~15 分钟转写。
+
+---
+
 ## 6. 仓库结构
+
 
 ```
 build-in-public/
 ├── README.md                          ← 你在看的这个文件
+├── .gitignore                         ← 忽略 venv、缓存、录音产物等
 ├── examples/                          ← 示例的真实输入与产物（可直接下载打开）
 │   ├── transfer_to_agent.md           ← 示例二的输入（整理后的 md）
 │   ├── transfer_to_agent.png          ← 示例二的思维导图效果图
 │   ├── transfer_to_agent.xmind        ← 同一次生成的 Xmind 产物
 │   ├── transfer_to_agent.mm           ← 同一次生成的 FreeMind 产物
 │   └── transfer_to_agent.opml         ← 同一次生成的通用大纲产物
+├── desktop-tools/                     ← 桌面工具（非 Agent Skill，独立运行）
+│   └── voice-capture/                 ← 悬浮录音球（PySide6 + pynput）
+│       ├── ball.py                    ← 悬浮球主程序
+│       ├── recorder.py                ← ffmpeg 录制 / 分段 / 合并
+│       ├── config.py                  ← 配置读写
+│       ├── requirements.txt           ← PySide6 + pynput
+│       ├── start.bat                  ← 一键启动
+│       └── README.md                  ← 安装与使用说明
 └── skills/
     ├── md-to-mindmap/                 ← Markdown / 大纲 / 调用树 → 思维导图
     │   ├── SKILL.md                   ← 技能主文件（触发条件 + 工作流程）
     │   ├── references/                ← 深度规范：节点树 schema、输出格式兼容性
     │   ├── scripts/                   ← 可执行代码：md_to_mindmap.py
     │   └── examples/                  ← 现成产物：项目开发规范文档 .xmind / .mm / .opml
-    └── mp4-subtitle-extractor/        ← MP4 → SRT 字幕
+    ├── mp4-subtitle-extractor/        ← MP4 → SRT 字幕
+    │   ├── SKILL.md
+    │   ├── scripts/                   ← extract_subtitles.py、learning_manager.py
+    │   └── state/                     ← 技能自身的运行状态记录
+    └── voice-capture/                 ← 录音 .m4a → 转写 .srt + .txt → 纪要.md
         ├── SKILL.md
-        ├── scripts/                   ← extract_subtitles.py、learning_manager.py
-        └── state/                     ← 技能自身的运行状态记录
+        └── scripts/                   ← transcribe.py（faster-whisper 转写）
 ```
 
-两个技能都按 **Claude Agent Skills 三层渐进式披露**结构写的：
+三个技能都按 **Claude Agent Skills 三层渐进式披露**结构写的：
+
 
 - **Level 1**（`SKILL.md` 顶部 frontmatter）常驻，只几十 token，负责「什么时候该用我」；
 - **Level 2**（`SKILL.md` 正文）被触发才加载，负责流程编排；

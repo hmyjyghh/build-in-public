@@ -20,17 +20,30 @@ description: 从 MP4 视频文件中完整提取字幕。支持提取内嵌软�
 
 ### 第 2 步：确保 ffmpeg 可用
 
+脚本会自动探测 ffmpeg 路径（`shutil.which` + 常见安装路径 + imageio-ffmpeg 后备），无需手动配置 PATH。
+
+如果系统未安装 ffmpeg，脚本会自动使用 `imageio-ffmpeg` 包自带的 ffmpeg 二进制（首次使用时自动 pip install）。
+
+如需手动安装系统级 ffmpeg：
+
+**Windows：**
+```powershell
+winget install Gyan.FFmpeg
+```
+安装后重开终端或重启程序。
+
+**Linux：**
 ```bash
-if ! command -v ffmpeg &>/dev/null; then
-  apt-get update -qq && apt-get install -y -qq ffmpeg
-fi
+apt-get install -y ffmpeg   # Debian/Ubuntu
+yum install -y ffmpeg       # CentOS/RHEL
 ```
 
-同时确保 ffmpeg-python 已安装：
+同时确保 faster-whisper 已安装（脚本缺失时会自动 pip install）：
 
 ```bash
-pip install -q ffmpeg-python
+pip install -q faster-whisper
 ```
+
 
 ### 第 3 步：读取状态 & 判断复盘时机
 
@@ -56,7 +69,8 @@ python3 <skill_dir>/scripts/extract_subtitles.py "<mp4文件路径>" [--output <
 |------|--------|------|
 | mp4路径 | 必填 | MP4 文件的绝对路径 |
 | --output | 与 MP4 同目录 | 输出 SRT 文件目录 |
-| --whisper-model | medium | Whisper 模型：tiny/base/small/medium/large |
+| --whisper-model | small | faster-whisper 模型：tiny/base/small/medium/large（CPU int8） |
+
 | --language | 自动检测 | 指定语言代码如 zh/en/ja，提升识别准确率 |
 
 **模型选择建议：**

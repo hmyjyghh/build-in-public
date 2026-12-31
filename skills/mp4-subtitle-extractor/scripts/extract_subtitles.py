@@ -18,36 +18,91 @@ import shutil
 import tempfile
 
 
-def ensure_ffmpeg():
-    """确保 ffmpeg 已安装。"""
-    if shutil.which("ffmpeg"):
-        return True
-    print("[INFO] ffmpeg 未安装，正在安装...")
+def find_ffmpeg() -> str | None:
+    """查找 ffmpeg 绝对路径（Windows / Linux 通用）。"""
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    # Windows 常见安装路径
+    if sys.platform == "win32":
+        candidates = [
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+            r"C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe",
+        ]
+        # WinGet 安装路径（版本号会变，需扫描）
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if localappdata:
+            winget_base = os.path.join(
+                localappdata, "Microsoft", "WinGet", "Packages"
+            )
+            if os.path.isdir(winget_base):
+                for d in os.listdir(winget_base):
+                    if "FFmpeg" in d or "ffmpeg" in d:
+                        for root, dirs, files in os.walk(
+                            os.path.join(winget_base, d)
+                        ):
+                            if "ffmpeg.exe" in files:
+                                candidates.append(
+                                    os.path.join(root, "ffmpeg.exe")
+                                )
+        for cand in candidates:
+            if os.path.isfile(cand):
+                return cand
+    # 后备：imageio-ffmpeg 自带 ffmpeg 二进制
     try:
-        subprocess.run(
-            ["apt-get", "update", "-qq"],
-            check=True, capture_output=True, timeout=120
-        )
-        subprocess.run(
-            ["apt-get", "install", "-y", "-qq", "ffmpeg"],
-            check=True, capture_output=True, timeout=300
-        )
-        print("[INFO] ffmpeg 安装完成")
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"[ERROR] ffmpeg 安装失败: {e}", file=sys.stderr)
-        return False
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:
+        pass
+    return None
 
 
-def probe_streams(mp4_path: str) -> dict:
+def ensure_ffmpeg() -> bool:
+    """确保 ffmpeg 可用。返回 ffmpeg 路径或 None。"""
+    path = find_ffmpeg()
+    if path:
+        return path
+    print("[ERROR] 未找到 ffmpeg。", file=sys.stderr)
+    if sys.platform == "win32":
+        print(
+            "[INFO] Windows 安装方法：\n"
+            "  winget install Gyan.FFmpeg\n"
+            "安装后重开终端或重启程序。",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "[INFO] Linux 安装方法：\n"
+            "  apt-get install -y ffmpeg  (Debian/Ubuntu)\n"
+            "  yum install -y ffmpeg      (CentOS/RHEL)",
+            file=sys.stderr,
+        )
+    return None
+
+
+
+def probe_streams(mp4_path: str, ffmpeg_path: str = None) -> dict:
     """用 ffprobe 获取 MP4 的流信息。"""
+    ffprobe = "ffprobe"
+    if ffmpeg_path:
+        # ffmpeg 同目录下找 ffprobe
+        probe_candidate = ffmpeg_path.replace("ffmpeg.exe", "ffprobe.exe").replace("ffmpeg", "ffprobe")
+        if os.path.isfile(probe_candidate):
+            ffprobe = probe_candidate
     cmd = [
-        "ffprobe", "-v", "quiet",
+        ffprobe, "-v", "quiet",
         "-print_format", "json",
         "-show_streams", "-show_format",
         mp4_path
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=60,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe 失败: {result.stderr}")
     return json.loads(result.stdout)
@@ -69,16 +124,22 @@ def get_audio_streams(probe_info: dict) -> list:
     return [s for s in streams if s.get("codec_type") == "audio"]
 
 
-def extract_embedded_subtitle(mp4_path: str, stream_index: int, output_path: str) -> bool:
+def extract_embedded_subtitle(mp4_path: str, stream_index: int, output_path: str,
+                              ffmpeg_path: str = None) -> bool:
     """从 MP4 中提取指定字幕流并转为 SRT。"""
+    ff = ffmpeg_path or "ffmpeg"
     cmd = [
-        "ffmpeg", "-y", "-i", mp4_path,
+        ff, "-y", "-i", mp4_path,
         "-map", f"0:{stream_index}",
         "-c:s", "srt",
         output_path
     ]
     print(f"[INFO] 提取字幕流 (index={stream_index}) -> {output_path}")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=600,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+
     if result.returncode != 0:
         print(f"[ERROR] 字幕提取失败: {result.stderr}", file=sys.stderr)
         return False
@@ -87,58 +148,91 @@ def extract_embedded_subtitle(mp4_path: str, stream_index: int, output_path: str
     return False
 
 
-def whisper_transcribe(mp4_path: str, output_dir: str, model_name: str, language: str = None) -> str | None:
-    """使用 Whisper 对 MP4 音频进行语音转文字，输出 SRT。"""
-    print(f"[INFO] 使用 Whisper 模型 '{model_name}' 进行语音转录...")
+# faster-whisper initial_prompt：通用技术术语，提升中文技术口述识别率
+INITIAL_PROMPT = (
+    "以下是中文技术讨论的录音转写。"
+    "常见术语包括：接口、需求、架构、模块、组件、服务、网关、"
+    "鉴权、权限、幂等、熔断、降级、限流、埋点、监控、日志、"
+    "缓存、队列、事务、索引、迁移、部署、灰度、回滚、DTO、VO、"
+    "DAO、API、SDK、微服务、容器、编排。"
+)
 
+
+def _ensure_faster_whisper():
+    """确保 faster-whisper 可用，缺失时自动安装。"""
+    try:
+        from faster_whisper import WhisperModel
+        return WhisperModel
+    except ImportError:
+        print("[INFO] faster-whisper 未安装，正在安装...", file=sys.stderr)
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "faster-whisper"],
+            check=True, timeout=300,
+        )
+        from faster_whisper import WhisperModel
+        return WhisperModel
+
+
+def whisper_transcribe(mp4_path: str, output_dir: str, model_name: str,
+                       language: str = None, ffmpeg_path: str = None) -> str | None:
+    """使用 faster-whisper 对音频进行语音转文字，输出 SRT。
+
+    使用 CTranslate2 后端，CPU 上比 openai-whisper 快 4~8 倍。
+    默认 int8 量化，适合无独显环境。
+    """
+    print(f"[INFO] 使用 faster-whisper 模型 '{model_name}' (int8) 进行语音转录...")
+
+    # 提取音频为 16kHz 单声道 WAV
     audio_path = os.path.join(tempfile.gettempdir(), "_whisper_audio.wav")
+    ff = ffmpeg_path or "ffmpeg"
     extract_cmd = [
-        "ffmpeg", "-y", "-i", mp4_path,
+        ff, "-y", "-i", mp4_path,
         "-vn", "-acodec", "pcm_s16le",
         "-ar", "16000", "-ac", "1",
         audio_path
     ]
     print("[INFO] 提取音频...")
-    result = subprocess.run(extract_cmd, capture_output=True, text=True, timeout=600)
+    result = subprocess.run(
+        extract_cmd, capture_output=True, text=True, timeout=600,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
     if result.returncode != 0:
         print(f"[ERROR] 音频提取失败: {result.stderr}", file=sys.stderr)
         return None
 
-    try:
-        import whisper
-    except ImportError:
-        print("[ERROR] openai-whisper 未安装，正在安装...", file=sys.stderr)
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "openai-whisper"],
-            check=True, timeout=300
-        )
-        import whisper
+    WhisperModel = _ensure_faster_whisper()
 
-    print(f"[INFO] 加载 Whisper 模型: {model_name}")
-    model = whisper.load_model(model_name)
+    print(f"[INFO] 加载 faster-whisper 模型: {model_name} (compute_type=int8)")
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
 
-    transcribe_kwargs = {}
+    transcribe_kwargs = {
+        "initial_prompt": INITIAL_PROMPT,
+        "vad_filter": True,
+    }
     if language:
         transcribe_kwargs["language"] = language
 
-    print("[INFO] 开始转录（可能需要几分钟，取决于视频长度和模型大小）...")
-    result = model.transcribe(audio_path, **transcribe_kwargs)
+    print("[INFO] 开始转录（CPU int8，速度取决于音频长度）...")
+    segments_iter, info = model.transcribe(audio_path, **transcribe_kwargs)
 
-    detected_lang = result.get("language", "unknown")
+    detected_lang = info.language if hasattr(info, "language") else "unknown"
     print(f"[INFO] 检测到的语言: {detected_lang}")
 
-    segments = result.get("segments", [])
-    if not segments:
+    srt_path = os.path.join(output_dir, "whisper_output.srt")
+    seg_count = 0
+    with open(srt_path, "w", encoding="utf-8") as f:
+        for i, seg in enumerate(segments_iter, 1):
+            start = format_srt_time(seg.start)
+            end = format_srt_time(seg.end)
+            text = seg.text.strip()
+            f.write(f"{i}\n{start} --> {end}\n{text}\n\n")
+            seg_count = i
+
+    if seg_count == 0:
         print("[WARN] Whisper 未识别到任何语音内容")
         return None
 
-    srt_path = os.path.join(output_dir, "whisper_output.srt")
-    with open(srt_path, "w", encoding="utf-8") as f:
-        for i, seg in enumerate(segments, 1):
-            start = format_srt_time(seg["start"])
-            end = format_srt_time(seg["end"])
-            text = seg["text"].strip()
-            f.write(f"{i}\n{start} --> {end}\n{text}\n\n")
+    print(f"[INFO] 转录完成，共 {seg_count} 条字幕")
 
     try:
         os.remove(audio_path)
@@ -146,6 +240,7 @@ def whisper_transcribe(mp4_path: str, output_dir: str, model_name: str, language
         pass
 
     return srt_path
+
 
 
 def format_srt_time(seconds: float) -> str:
@@ -174,9 +269,10 @@ def main():
     parser = argparse.ArgumentParser(description="MP4 字幕提取工具")
     parser.add_argument("mp4_path", help="MP4 文件路径")
     parser.add_argument("--output", default=None, help="输出目录（默认与 MP4 同目录）")
-    parser.add_argument("--whisper-model", default="medium",
+    parser.add_argument("--whisper-model", default="small",
                         choices=["tiny", "base", "small", "medium", "large"],
-                        help="Whisper 模型大小 (默认: medium)")
+                        help="Whisper 模型大小 (默认: small，CPU 友好)")
+
     parser.add_argument("--language", default=None,
                         help="指定音频语言代码 (如 zh, en, ja)，提升识别准确率")
     args = parser.parse_args()
@@ -190,9 +286,11 @@ def main():
     if not mp4_path.lower().endswith(".mp4"):
         print(f"[WARN] 文件不是 .mp4 格式，尝试继续处理...")
 
-    if not ensure_ffmpeg():
-        print("[ERROR] 无法安装 ffmpeg，请手动安装后重试", file=sys.stderr)
+    ffmpeg_path = ensure_ffmpeg()
+    if not ffmpeg_path:
+        print("[ERROR] 无法找到 ffmpeg，请手动安装后重试", file=sys.stderr)
         sys.exit(1)
+
 
     output_dir = args.output or os.path.dirname(mp4_path)
     os.makedirs(output_dir, exist_ok=True)
@@ -201,7 +299,8 @@ def main():
 
     print(f"[INFO] 分析文件: {mp4_path}")
     try:
-        probe_info = probe_streams(mp4_path)
+        probe_info = probe_streams(mp4_path, ffmpeg_path)
+
     except RuntimeError as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
@@ -228,7 +327,8 @@ def main():
         target = sub_streams[0]
         output_path = os.path.join(output_dir, f"{base_name}.srt")
 
-        if extract_embedded_subtitle(mp4_path, target["index"], output_path):
+        if extract_embedded_subtitle(mp4_path, target["index"], output_path, ffmpeg_path):
+
             count = count_srt_entries(output_path)
             lang = target.get("tags", {}).get("language", "未知")
             codec = target.get("codec_name", "未知")
@@ -252,7 +352,8 @@ def main():
     print("[INFO] 无内嵌字幕，启用 Whisper 语音转录...")
     whisper_output = os.path.join(output_dir, f"{base_name}_whisper.srt")
 
-    tmp_srt = whisper_transcribe(mp4_path, output_dir, args.whisper_model, args.language)
+    tmp_srt = whisper_transcribe(mp4_path, output_dir, args.whisper_model, args.language, ffmpeg_path)
+
     if tmp_srt and os.path.isfile(tmp_srt):
         if tmp_srt != whisper_output:
             shutil.move(tmp_srt, whisper_output)

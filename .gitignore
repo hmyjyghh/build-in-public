@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 录音产物（隐私，绝不进 git）
+*.m4a
+*.srt
+*.marks.json
+recordings/
+
+# 临时文件
+*.tmp
+*.bak
+*.wav
+
+# 冒烟测试产物
+_smoke_test/
+
+# IDE/工具配置
+.aicode/
+.p5.txt
