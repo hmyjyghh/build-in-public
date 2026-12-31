@@ -163,7 +163,8 @@ def transcribe(m4a_path, model_name="small", language="zh", output_dir=None):
     r = subprocess.run(
         [ffmpeg, "-y", "-i", m4a_path, "-vn",
          "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", audio_wav],
-        capture_output=True, text=True, timeout=600,
+        capture_output=True, timeout=600,
+        encoding="utf-8", errors="replace",
         creationflags=CREATE_NO_WINDOW,
     )
     if r.returncode != 0:

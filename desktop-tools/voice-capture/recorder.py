@@ -76,23 +76,20 @@ def list_devices(ffmpeg: str) -> list[str]:
     try:
         r = subprocess.run(
             [ffmpeg, "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, timeout=10,
+            encoding="utf-8", errors="replace",
         )
         # dshow 枚举走 stderr
+        # ffmpeg v7+ 格式: [in#0 ...] "设备名" (audio)
+        # ffmpeg v6- 格式: "DirectShow audio devices" 标题行 + "设备名" (audio)
         text = r.stderr or ""
         devices = []
-        in_audio = False
         for line in text.splitlines():
-            if "DirectShow audio devices" in line:
-                in_audio = True
+            if "(audio)" not in line:
                 continue
-            if "DirectShow video devices" in line:
-                in_audio = False
-                continue
-            if in_audio:
-                m = re.search(r'"([^"]+)"', line)
-                if m and "(audio)" not in m.group(0):
-                    devices.append(m.group(1))
+            m = re.search(r'"([^"]+)"', line)
+            if m:
+                devices.append(m.group(1))
         return devices
     except Exception as e:
         logger.error(f"枚举设备失败: {e}")
@@ -206,7 +203,7 @@ def start_recording(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         session.start_time = time.time()
@@ -290,7 +287,8 @@ def stop_recording(session: RecordingSession) -> str | None:
             final_path,
         ]
         r = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=60,
+            cmd, capture_output=True, timeout=60,
+            encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if r.returncode != 0:
@@ -378,7 +376,8 @@ def merge_segments(ffmpeg: str, temp_dir: str, segments: list[str], output_path:
             output_path,
         ]
         r = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=60,
+            cmd, capture_output=True, timeout=60,
+            encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if r.returncode == 0:
@@ -395,7 +394,8 @@ def get_segment_duration(ffmpeg: str, seg_path: str) -> float:
     try:
         r = subprocess.run(
             [ffmpeg, "-i", seg_path],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, timeout=10,
+            encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         text = r.stderr or ""
