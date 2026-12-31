@@ -278,6 +278,7 @@ class FloatingBall(QWidget):
 
     BALL_SIZE = 64
     MARGIN = 24
+    DRAG_THRESHOLD = 6   # 像素；位移小于此值视为单击
 
     def __init__(self):
         super().__init__()
@@ -287,7 +288,15 @@ class FloatingBall(QWidget):
         self._is_recording = False
         self._dragging = False
         self._drag_offset = QPoint()
+        self._drag_start = QPoint()
+        self._moved = False
         self._level = 0.0  # 0.0 ~ 1.0
+
+        # 单击延迟触发录制，留出双击判定窗口（避免双击打开目录误触发）
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(QApplication.doubleClickInterval())
+        self._click_timer.timeout.connect(self._toggle_recording)
 
         self._init_ui()
         self._init_hotkeys()
@@ -321,6 +330,13 @@ class FloatingBall(QWidget):
             )
 
         self.setMouseTracking(True)
+        self.setToolTip(
+            "单击：开始 / 停止录制\n"
+            "拖拽：移动悬浮球\n"
+            "双击：打开输出目录\n"
+            "右键：菜单（设备选择 / 打标记）\n"
+            "Ctrl+Alt+R：开始 / 停止    Ctrl+Alt+M：打标记"
+        )
 
     def _init_hotkeys(self):
         self._hotkey = HotkeyListener()
@@ -595,26 +611,42 @@ class FloatingBall(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
+            self._moved = False
+            self._drag_start = event.globalPosition().toPoint()
             self._drag_offset = event.globalPosition().toPoint() - self.pos()
         elif event.button() == Qt.MouseButton.RightButton:
+            self._click_timer.stop()
             self._show_menu(event.globalPosition().toPoint())
 
     def mouseMoveEvent(self, event):
         if self._dragging:
-            self.move(
-                event.globalPosition().toPoint() - self._drag_offset
-            )
+            gp = event.globalPosition().toPoint()
+            # 超过拖动阈值才算移动，避免手抖把单击判成拖拽
+            if (gp - self._drag_start).manhattanLength() > self.DRAG_THRESHOLD:
+                self._moved = True
+                self._click_timer.stop()
+                self.move(gp - self._drag_offset)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            if self._dragging:
-                self._dragging = False
-                # 保存位置
-                pos = self.pos()
-                self._cfg["ball_pos"] = [pos.x(), pos.y()]
-                cfg.save(self._cfg)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if not self._dragging:
+            return
+        self._dragging = False
+
+        if self._moved:
+            pos = self.pos()
+            self._cfg["ball_pos"] = [pos.x(), pos.y()]
+            cfg.save(self._cfg)
+        else:
+            # 未移动 = 单击候选，延迟到双击判定窗口结束再触发录制
+            self._click_timer.start()
 
     def mouseDoubleClickEvent(self, event):
+        # 双击打开目录，取消待触发的单击录制
+        self._dragging = False
+        self._moved = True
+        self._click_timer.stop()
         self._open_output_dir()
 
     def _show_menu(self, pos):
