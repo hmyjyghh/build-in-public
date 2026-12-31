@@ -5,8 +5,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -23,6 +25,15 @@ AUDIO_ARGS = [
 SEGMENT_SECONDS = 60
 SILENCE_THRESHOLD_BYTES = 100 * 1024  # 100KB
 DISK_LOW_MB = 500
+
+# 实时电平：让 ffmpeg 把 RMS 电平打到 stdout（由消费线程解析）
+LEVEL_FILTER = (
+  "astats=metadata=1:reset=1,"
+  "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-"
+)
+
+_RE_TIME = re.compile(r"time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+_RE_RMS = re.compile(r"RMS_level=(-?\d+(?:\.\d+)?|-?inf)")
 
 # ffmpeg 常见安装路径（winget Gyan.FFmpeg 默认装这里）
 _FFMPEG_CANDIDATES = [
@@ -107,6 +118,11 @@ class RecordingSession:
     marks: list = field(default_factory=list)
     _proc: subprocess.Popen | None = None
     _ffmpeg: str = ""
+    _drainers: tuple = ()
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _ffmpeg_time: float = 0.0     # ffmpeg 自报已写入时长（秒）
+    _level: float = 0.0           # 实时电平 0.0 ~ 1.0
+    _tail: deque = field(default_factory=lambda: deque(maxlen=40))
 
     @property
     def session_id(self) -> str:
@@ -190,6 +206,7 @@ def start_recording(
         "-f", "dshow",
         "-i", audio_input,
         *AUDIO_ARGS,
+        "-af", LEVEL_FILTER,
         "-f", "segment",
         "-segment_time", str(SEGMENT_SECONDS),
         "-reset_timestamps", "1",
@@ -207,6 +224,8 @@ def start_recording(
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         session.start_time = time.time()
+        # 关键：立刻开始消费管道，否则缓冲区写满会让 ffmpeg 卡死
+        start_level_drain(session)
         logger.info(f"录制启动: device={device}, temp={session.temp_dir}")
         return True
     except Exception as e:
@@ -217,21 +236,79 @@ def start_recording(
         return False
 
 
-def read_levels(session: RecordingSession, on_level) -> None:
-    """从 ffmpeg stderr 解析实时音量电平（非阻塞，调用方在定时器里轮询）。"""
-    if not session._proc or session._proc.poll() is not None:
-        return
+def _pump(stream, session: RecordingSession, is_stdout: bool) -> None:
+    """逐行消费 ffmpeg 输出管道。
+
+    必须持续读取：Windows 匿名管道缓冲区约 4KB，一旦写满，ffmpeg
+    会阻塞在写入上 —— 既收不到 'q' 停止指令，也没机会写 mp4 索引
+    （moov atom），导致分段损坏。
+    """
     try:
-        # 非阻塞读取 stderr
-        import msvcrt
-        fd = session._proc.stderr.fileno()
-        while msvcrt.kbhit() if False else True:
-            # Windows 下用 os.read 非阻塞
-            import select
-            # select 在 Windows 上只支持 socket，用 threading 替代
-            break
+        for line in stream:
+            if not line:
+                continue
+            session._tail.append(line.rstrip())
+            if is_stdout:
+                m = _RE_RMS.search(line)
+                if m:
+                    raw = m.group(1)
+                    if "inf" in raw:
+                        level = 0.0
+                    else:
+                        db = float(raw)
+                        # -60dB → 0.0，0dB → 1.0
+                        level = max(0.0, min(1.0, (db + 60.0) / 60.0))
+                    with session._lock:
+                        session._level = level
+            else:
+                m = _RE_TIME.search(line)
+                if m:
+                    h, mi, s = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                    with session._lock:
+                        session._ffmpeg_time = h * 3600 + mi * 60 + s
     except Exception:
         pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def start_level_drain(session: RecordingSession) -> None:
+    """启动 stdout / stderr 消费线程（daemon，随进程退出）。
+
+    必须各用一个线程：两个管道都会阻塞，串行读取会让后读的那个
+    永远得不到消费（先读的管道在 ffmpeg 存活期间不会 EOF）。
+    """
+    if session._proc is None:
+        return
+
+    out, err = session._proc.stdout, session._proc.stderr
+
+    def pump_out():
+        _pump(out, session, is_stdout=True)
+
+    def pump_err():
+        _pump(err, session, is_stdout=False)
+
+    t1 = threading.Thread(target=pump_out, name="ffmpeg-stdout", daemon=True)
+    t2 = threading.Thread(target=pump_err, name="ffmpeg-stderr", daemon=True)
+    t1.start()
+    t2.start()
+    session._drainers = (t1, t2)
+
+
+def get_level(session: RecordingSession) -> float:
+    """读取 ffmpeg 上报的实时电平（0.0 ~ 1.0）。"""
+    with session._lock:
+        return session._level
+
+
+def get_recorded_time(session: RecordingSession) -> float:
+    """ffmpeg 自报的已写入音频时长（秒），比墙钟更贴近真实录音长度。"""
+    with session._lock:
+        return session._ffmpeg_time
 
 
 def stop_recording(session: RecordingSession) -> str | None:
@@ -239,10 +316,12 @@ def stop_recording(session: RecordingSession) -> str | None:
     if not session._proc:
         return None
 
-    # 发 'q' 让 ffmpeg 优雅退出
+    # 发 'q' 让 ffmpeg 优雅退出（会补写 moov 索引）
+    graceful = False
     try:
         session._proc.stdin.write("q")
         session._proc.stdin.flush()
+        graceful = True
     except Exception:
         session._proc.terminate()
 
@@ -250,9 +329,22 @@ def stop_recording(session: RecordingSession) -> str | None:
         session._proc.wait(timeout=10)
     except Exception:
         session._proc.kill()
-        session._proc.wait(timeout=5)
+        try:
+            session._proc.wait(timeout=5)
+        except Exception:
+            pass
+        logger.error("ffmpeg 未在 10s 内退出，已强制结束（分段可能缺少索引）")
+
+    # 等消费线程收尾，确保管道内容全部读完
+    for t in session._drainers:
+        if t.is_alive():
+            t.join(timeout=3)
 
     session._proc = None
+    session._drainers = ()
+
+    if not graceful:
+        logger.warning("未能向 ffmpeg 发送停止指令")
 
     # 收集分段文件
     temp_dir = session.temp_dir
@@ -293,10 +385,11 @@ def stop_recording(session: RecordingSession) -> str | None:
         )
         if r.returncode != 0:
             logger.error(f"合并失败: {r.stderr[-500:] if r.stderr else 'unknown'}")
-            return None
+            # 保留分段，让 UI 告知用户手工恢复路径
+            return f"MERGE_FAILED:{temp_dir}"
     except Exception as e:
         logger.error(f"合并异常: {e}")
-        return None
+        return f"MERGE_FAILED:{temp_dir}"
 
     # 合并成功才清理分段
     try:

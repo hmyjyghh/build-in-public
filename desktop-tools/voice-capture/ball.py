@@ -442,10 +442,25 @@ class FloatingBall(QWidget):
         self.update()
 
         result = recorder.stop_recording(session)
-        duration = self._format_duration(session.elapsed)
+        # 优先用 ffmpeg 自报时长，更贴近真实录音长度
+        duration = self._format_duration(
+            recorder.get_recorded_time(session) or session.elapsed
+        )
 
         if result is None:
             QMessageBox.warning(self, "录制失败", "未生成录音文件，请检查日志。")
+            self._session = None
+            return
+
+        if result.startswith("MERGE_FAILED:"):
+            temp_dir = result.split(":", 1)[1]
+            QMessageBox.critical(
+                self, "合并失败",
+                "分段已录制但合并失败。\n\n"
+                f"分段保留在：\n{temp_dir}\n\n"
+                "下次启动悬浮球时会自动提示恢复。",
+            )
+            self._session = None
             return
 
         if result.startswith("SILENCE_WARNING:"):
@@ -500,43 +515,10 @@ class FloatingBall(QWidget):
             except Exception:
                 pass
 
-            # 模拟电平（从 ffmpeg stderr 读取太复杂，这里用文件增长做近似）
-            # 真实电平解析在 _read_level_from_proc
-            self._read_level_from_proc()
+            # 真实电平：由 recorder 的管道消费线程解析 ffmpeg astats 输出
+            self._level = recorder.get_level(self._session)
 
         self.update()
-
-    def _read_level_from_proc(self):
-        """从 ffmpeg stderr 近似读取电平。
-
-        简化方案：检测分段文件是否在增长（有数据写入=有声）。
-        真实 astats 解析需要额外 -af 滤镜，会增加复杂度。
-        这里用文件大小变化率做近似指示。
-        """
-        if not self._session or not self._session._proc:
-            self._level = 0.0
-            return
-        try:
-            temp_dir = self._session.temp_dir
-            files = [
-                os.path.join(temp_dir, f)
-                for f in os.listdir(temp_dir)
-                if f.startswith("seg_") and f.endswith(".m4a")
-            ]
-            if files:
-                latest = max(files, key=os.path.getmtime)
-                size = os.path.getsize(latest)
-                # 有数据写入就显示跳动
-                if size > 0:
-                    # 用文件大小变化模拟电平波动
-                    import random
-                    self._level = 0.3 + random.random() * 0.5
-                else:
-                    self._level = 0.0
-            else:
-                self._level = 0.0
-        except Exception:
-            self._level = 0.0
 
     # ─── 绘制 ──────────────────────────────────────────
 
